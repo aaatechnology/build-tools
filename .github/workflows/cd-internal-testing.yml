@@ -18,6 +18,13 @@
 # exactly reproducible later from a tag alone - see promote-to-production). There is
 # no version file to keep in sync across branches: any branch can always ask "what's
 # the latest tag" and compute forward from there.
+#
+# Wear OS (`wear_module`, >= 0.18.0): when the app has a Wear OS companion module, its release
+# bundle is built with the same version name and versionCode (the module adds its own offset,
+# so Play gets a distinct code), uploaded to Play's `wear:internal` track of the watch app's
+# package, and attached to the GitHub release. A watch build or upload failure is reported (a
+# warning and the PR comment) but doesn't hold back the phone release. Apps without the module
+# run exactly as before.
 
 name: Android Release to Play Store (reusable)
 
@@ -48,6 +55,11 @@ on:
         required: false
         type: string
         default: 'all'
+      wear_module:
+        description: 'Gradle module of the Wear OS companion (e.g. "wear"); released to the wear:internal track when it exists. Empty disables it.'
+        required: false
+        type: string
+        default: 'wear'
       back_merge_branch:
         description: 'Branch to merge the released commit back into after a successful release (keeps its latest tag and versionCode ahead of main). Empty disables it; skipped if the branch does not exist.'
         required: false
@@ -137,6 +149,22 @@ jobs:
         run: |
           ./gradlew -q printAppInfo "-PappFlavors=$FLAVORS" > "$RUNNER_TEMP/app-info.txt"
           grep -E '^[A-Z0-9_]+=' "$RUNNER_TEMP/app-info.txt" | tee -a "$GITHUB_ENV"
+
+      # WEAR_MODULE is set only when the app really has the module: its folder has a build file
+      # and settings.gradle includes it. Every Wear OS step below checks it.
+      - name: Find the Wear OS module
+        if: inputs.wear_module != ''
+        shell: bash
+        env:
+          WEAR: ${{ inputs.wear_module }}
+        run: |
+          if { [ -f "$WEAR/build.gradle.kts" ] || [ -f "$WEAR/build.gradle" ]; } \
+             && grep -qE "[\"':]${WEAR}[\"']" settings.gradle.kts settings.gradle 2>/dev/null; then
+            echo "WEAR_MODULE=$WEAR" >> "$GITHUB_ENV"
+            echo "Wear OS module: $WEAR"
+          else
+            echo "No Wear OS module '$WEAR' - phone only."
+          fi
 
       # Each flavour's debug unit tests (a flavoured app has no testDebugUnitTest, only
       # test<Flavor>DebugUnitTest), in one Gradle invocation.
@@ -312,6 +340,39 @@ jobs:
             echo "$FLAVOR: $AAB, $APK"
           done
 
+      # The Wear OS release bundle (and APK, whose output-metadata.json gives the watch app's
+      # package and versionCode), with the same version as the phone; the module adds its own
+      # versionCode offset. Its own Gradle run, so a failure here leaves the phone release alone.
+      - name: Build the Wear OS release bundle
+        if: env.WEAR_MODULE != ''
+        shell: bash
+        run: |
+          if ./gradlew ":$WEAR_MODULE:bundleRelease" ":$WEAR_MODULE:assembleRelease" \
+              "-PreleaseVersionName=$RELEASE_VERSION_NAME" "-PreleaseVersionCode=$VERSION_CODE"; then
+            AAB=$(find "$WEAR_MODULE/build/outputs/bundle/release" -name "*.aab" | head -1)
+            META="$WEAR_MODULE/build/outputs/apk/release/output-metadata.json"
+            WEAR_PACKAGE=$(jq -r '.applicationId // empty' "$META" 2>/dev/null)
+            WEAR_VERSION_CODE=$(jq -r '.elements[0].versionCode // empty' "$META" 2>/dev/null)
+            if [ -n "$AAB" ] && [ -n "$WEAR_PACKAGE" ] && [ -n "$WEAR_VERSION_CODE" ]; then
+              {
+                echo "WEAR_AAB=$AAB"
+                echo "WEAR_PACKAGE=$WEAR_PACKAGE"
+                echo "WEAR_VERSION_CODE=$WEAR_VERSION_CODE"
+              } >> "$GITHUB_ENV"
+              mkdir -p "$RELEASE_ASSETS"
+              cp "$AAB" "$RELEASE_ASSETS/"
+              WEAR_MAPPING="$WEAR_MODULE/build/outputs/mapping/release/mapping.txt"
+              [ -f "$WEAR_MAPPING" ] && cp "$WEAR_MAPPING" "$RELEASE_ASSETS/mapping-$WEAR_MODULE.txt"
+              echo "Wear OS: $AAB ($WEAR_PACKAGE, version code $WEAR_VERSION_CODE)"
+            else
+              echo "WEAR_STATUS=⚠️ built, but the bundle, package or version code wasn't found - not uploaded" >> "$GITHUB_ENV"
+              echo "::warning::Wear OS bundle, package or version code not found after the build."
+            fi
+          else
+            echo "WEAR_STATUS=⚠️ release build failed - not uploaded (the phone release goes ahead); check the workflow run" >> "$GITHUB_ENV"
+            echo "::warning::Wear OS release build failed; the phone release goes ahead."
+          fi
+
       # Uploads via fastlane's upload_to_play_store, not r0adkll/upload-google-play -
       # that action's upload succeeds but then fails at "Committing the Edit" with a
       # nonsensical "Target SDK of artifact is too low: <our versionCode>" error (a bug
@@ -388,6 +449,35 @@ jobs:
             fi
           done
           [ "$ALL_UPLOADED" = true ]
+
+      # The watch app's bundle to its package's wear:internal track (Play's Wear OS form-factor
+      # track; the app needs the Wear OS form factor added in Play Console first). Skipped when
+      # this versionCode is already there (a re-run). Never fails the job: the phone release
+      # above is what decides the tag and the GitHub release.
+      - name: Upload Wear OS to Play Store (wear:internal)
+        if: env.WEAR_AAB != ''
+        shell: bash
+        run: |
+          printf '%s' "$RELEASE_NOTES" | head -c 500 > "metadata/android/en-US/changelogs/${WEAR_VERSION_CODE}.txt"
+          CODES=$(fastlane run google_play_track_version_codes package_name:"$WEAR_PACKAGE" json_key:play-service-account.json track:wear:internal 2>&1 \
+            | sed -n 's/.*Result: \[\(.*\)\].*/\1/p' | tail -1 | tr ',' '\n' | tr -d ' ' | grep -E '^[0-9]+$' || true)
+          if printf '%s\n' "$CODES" | grep -qx "$WEAR_VERSION_CODE"; then
+            echo "WEAR_STATUS=✅ already on Wear OS Internal Testing ($WEAR_PACKAGE, version code $WEAR_VERSION_CODE)" >> "$GITHUB_ENV"
+          elif fastlane run upload_to_play_store \
+              package_name:"$WEAR_PACKAGE" \
+              json_key:play-service-account.json \
+              track:wear:internal \
+              release_status:completed \
+              aab:"$WEAR_AAB" \
+              metadata_path:metadata/android \
+              skip_upload_apk:true \
+              skip_upload_images:true \
+              skip_upload_screenshots:true; then
+            echo "WEAR_STATUS=✅ uploaded to Wear OS Internal Testing ($WEAR_PACKAGE, version code $WEAR_VERSION_CODE)" >> "$GITHUB_ENV"
+          else
+            echo "WEAR_STATUS=⚠️ upload to wear:internal failed ($WEAR_PACKAGE) - is the Wear OS form factor added in Play Console? The phone release goes ahead; re-run to retry" >> "$GITHUB_ENV"
+            echo "::warning::Wear OS upload to wear:internal failed; the phone release goes ahead."
+          fi
 
       - name: Remove Play service account key
         if: always()
@@ -590,6 +680,11 @@ jobs:
               echo "- **Firebase:** $(cat "$OUT/firebase" 2>/dev/null || echo '❌ not uploaded - check the workflow run')"
               echo
             done
+            if [ -n "$WEAR_MODULE" ]; then
+              echo "### ⌚ Wear OS · ${WEAR_PACKAGE:-$WEAR_MODULE}"
+              echo "- **Play Store:** ${WEAR_STATUS:-❌ not uploaded - check the workflow run}"
+              echo
+            fi
             if [ -n "$BACK_MERGE_STATUS" ]; then
               echo "🔀 **Back-merge:** $BACK_MERGE_STATUS"
               echo

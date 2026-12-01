@@ -87,6 +87,14 @@ on:
         required: false
         type: string
         default: '36'
+      wear_module:
+        description: >-
+          Gradle module of the app's Wear OS companion (e.g. "wear"). When the module exists
+          (its folder has a build file and settings.gradle includes it), its debug build and
+          unit tests also run. Empty, or no such module: nothing extra runs.
+        required: false
+        type: string
+        default: 'wear'
       fail_on_ui_test_failure:
         description: >-
           If true, failing UI tests (or an emulator that won't start) fail this check.
@@ -756,6 +764,25 @@ jobs:
             gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$COMMENT_ID" -F "body=@$BODY" > /dev/null
           else
             gh pr comment "$PR_NUMBER" --repo "${{ github.repository }}" --body-file "$BODY"
+          fi
+
+      # The Wear OS companion, when the app has one (wear_module): its debug build and unit
+      # tests, after everything above so the phone build, tests, Firebase upload and PR
+      # comment run exactly as they do without one. A failure fails this check (and so holds
+      # back auto-merge). The module doesn't apply com.aaatech.build-tools, so it's built by
+      # its own task path rather than from printAppInfo.
+      - name: Build and test the Wear OS module
+        if: inputs.wear_module != ''
+        shell: bash
+        env:
+          WEAR: ${{ inputs.wear_module }}
+        run: |
+          if { [ -f "$WEAR/build.gradle.kts" ] || [ -f "$WEAR/build.gradle" ]; } \
+             && grep -qE "[\"':]${WEAR}[\"']" settings.gradle.kts settings.gradle 2>/dev/null; then
+            ./gradlew ":$WEAR:assembleDebug" ":$WEAR:testDebugUnitTest"
+            echo "⌚ Wear OS module \`$WEAR\`: debug build and unit tests passed" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No Wear OS module \`$WEAR\` - skipping."
           fi
 
       # Queues the merge - it does not bypass develop's branch protection. GitHub
