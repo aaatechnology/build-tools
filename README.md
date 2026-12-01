@@ -63,9 +63,11 @@ change. The module doesn't apply this plugin (its `printAppInfo` describes the p
 only): it sets its own version from `-PreleaseVersionName` / `-PreleaseVersionCode` plus a
 fixed versionCode offset (Play needs a distinct code per bundle), and its own release signing.
 
-- **CI:** after everything else (the phone build, tests, Firebase upload and PR comment are
-  unchanged), builds `:<module>:assembleDebug` and runs `:<module>:testDebugUnitTest`. A
-  failure fails the check.
+- **CI:** after the phone's build, tests and Firebase upload (all unchanged), builds
+  `:<module>:assembleDebug` and runs `:<module>:testDebugUnitTest`, and the PR comment gets a
+  "⌚ Wear OS" section in the flavours' format (package, version and versionCode, the result;
+  failing tests and Gradle's error when it fails). A failure fails the check at the end, so
+  it holds back auto-merge.
 - **Internal testing:** builds `:<module>:bundleRelease` (and `assembleRelease`, whose
   `output-metadata.json` gives the watch app's package and versionCode) with the phone's
   version, uploads it to Play's **`wear:internal`** track (skipped when that versionCode is
