@@ -18,6 +18,12 @@
 # `## Release Notes`) and the PRs merged since the previous tag. A version already in the doc
 # is left alone, so promoting the same tag again (a staged rollout raised, another flavour)
 # adds nothing.
+#
+# Wear OS (`wear_module`, >= 0.18.0): when the app has a Wear OS companion module, the watch
+# app's newest build on Play's `wear:internal` track is promoted to `wear:production` the same
+# way (same rollout), in the phone package it shares. A watch promotion failure is reported in
+# the summary but doesn't fail the job or change what happens to the phone release. Apps
+# without the module run exactly as before.
 
 name: Android Promote to Production (reusable)
 
@@ -53,6 +59,11 @@ on:
         required: false
         type: string
         default: ''
+      wear_module:
+        description: 'Gradle module of the Wear OS companion (e.g. "wear"); its wear:internal build is promoted to wear:production when the module exists. Empty disables it.'
+        required: false
+        type: string
+        default: 'wear'
     secrets:
       play_service_account_json:
         required: true
@@ -134,6 +145,22 @@ jobs:
         run: |
           ./gradlew -q printAppInfo "-PappFlavors=$FLAVORS" > "$RUNNER_TEMP/app-info.txt"
           grep -E '^[A-Z0-9_]+=' "$RUNNER_TEMP/app-info.txt" | tee -a "$GITHUB_ENV"
+
+      # WEAR_MODULE is set only when the app really has the module: its folder has a build file
+      # and settings.gradle includes it.
+      - name: Find the Wear OS module
+        if: inputs.wear_module != ''
+        shell: bash
+        env:
+          WEAR: ${{ inputs.wear_module }}
+        run: |
+          if { [ -f "$WEAR/build.gradle.kts" ] || [ -f "$WEAR/build.gradle" ]; } \
+             && grep -qE "[\"':]${WEAR}[\"']" settings.gradle.kts settings.gradle 2>/dev/null; then
+            echo "WEAR_MODULE=$WEAR" >> "$GITHUB_ENV"
+            echo "Wear OS module: $WEAR"
+          else
+            echo "No Wear OS module '$WEAR' - phone only."
+          fi
 
       # Only used afterward to un-draft the matching GitHub release - the actual Play
       # Store promotion below never needs this, it promotes whatever's live on the
@@ -233,6 +260,39 @@ jobs:
               FAILED=true
             fi
           done
+
+          # Wear OS: the watch app shares its phone package, on Play's wear:* form-factor tracks.
+          # Same rule and rollout as the phone; a failure is reported only (FAILED and
+          # PROMOTED_ANY stay the phone's, so the steps below behave as without a watch app).
+          if [ -n "$WEAR_MODULE" ]; then
+            for FLAVOR in $APP_FLAVORS; do
+              PACKAGE="$(var "$FLAVOR" APPLICATION_ID)"
+              INTERNAL=$(newest_code "$PACKAGE" wear:internal)
+              PRODUCTION=$(newest_code "$PACKAGE" wear:production)
+              echo "Wear OS $PACKAGE: internal $INTERNAL, production $PRODUCTION"
+              if [ "$INTERNAL" -eq 0 ]; then
+                continue
+              elif [ "$INTERNAL" -le "$PRODUCTION" ]; then
+                SUMMARY+="- ⏭️ ⌚ Wear OS $PACKAGE: already in Production (version code $PRODUCTION)"$'\n'
+              elif fastlane run upload_to_play_store \
+                  package_name:"$PACKAGE" \
+                  json_key:play-service-account.json \
+                  track:wear:internal \
+                  track_promote_to:wear:production \
+                  track_promote_release_status:"$STATUS" \
+                  skip_upload_aab:true \
+                  skip_upload_apk:true \
+                  skip_upload_metadata:true \
+                  skip_upload_images:true \
+                  skip_upload_screenshots:true \
+                  "${ROLLOUT_ARGS[@]}"; then
+                SUMMARY+="- ✅ ⌚ Wear OS $PACKAGE: version code $INTERNAL promoted to Production ($ROLLOUT_PCT% rollout)"$'\n'
+              else
+                SUMMARY+="- ⚠️ ⌚ Wear OS $PACKAGE: promotion failed (the phone promotion is unaffected) - check the workflow run"$'\n'
+                echo "::warning::Wear OS promotion failed for $PACKAGE."
+              fi
+            done
+          fi
 
           printf '%s' "$SUMMARY"
           printf '%s' "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"

@@ -54,6 +54,33 @@ on:
       flavors: ${{ inputs.flavors || 'all' }}
 ```
 
+### Wear OS companion (all three workflows, from 0.18.0)
+
+Every workflow takes `wear_module` (default `wear`; empty turns it off). When the app has
+that module (its folder has a `build.gradle(.kts)` and `settings.gradle(.kts)` includes it),
+the watch app comes along; an app without one runs exactly as before, so most apps need no
+change. The module doesn't apply this plugin (its `printAppInfo` describes the phone app
+only): it sets its own version from `-PreleaseVersionName` / `-PreleaseVersionCode` plus a
+fixed versionCode offset (Play needs a distinct code per bundle), and its own release signing.
+
+- **CI:** after the phone's build, tests and Firebase upload (all unchanged), builds
+  `:<module>:assembleDebug` and runs `:<module>:testDebugUnitTest`, and the PR comment gets a
+  "⌚ Wear OS" section in the flavours' format (package, version and versionCode, the result;
+  failing tests and Gradle's error when it fails). A failure fails the check at the end, so
+  it holds back auto-merge.
+- **Internal testing:** builds `:<module>:bundleRelease` (and `assembleRelease`, whose
+  `output-metadata.json` gives the watch app's package and versionCode) with the phone's
+  version, uploads it to Play's **`wear:internal`** track (skipped when that versionCode is
+  already there), attaches the AAB to the GitHub release and adds a "⌚ Wear OS" line to the
+  PR comment.
+- **Production promote:** promotes the newest `wear:internal` build to **`wear:production`**
+  in the phone package it shares, with the same rule (only when newer) and rollout.
+
+A watch build, upload or promotion failure is a warning (in the run and the PR comment), not
+a failed release: the phone's upload, tag and GitHub release go ahead. Before the first upload,
+add the Wear OS form factor to the app in Play Console (Test and release → Advanced settings →
+Form factors), or the `wear:internal` upload is rejected.
+
 ### `ci-build-test.yml` (reusable)
 
 For each selected flavour, builds the debug APK, runs unit tests + Jacoco coverage,

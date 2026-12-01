@@ -87,6 +87,14 @@ on:
         required: false
         type: string
         default: '36'
+      wear_module:
+        description: >-
+          Gradle module of the app's Wear OS companion (e.g. "wear"). When the module exists
+          (its folder has a build file and settings.gradle includes it), its debug build and
+          unit tests also run. Empty, or no such module: nothing extra runs.
+        required: false
+        type: string
+        default: 'wear'
       fail_on_ui_test_failure:
         description: >-
           If true, failing UI tests (or an emulator that won't start) fail this check.
@@ -630,6 +638,64 @@ jobs:
       # failed - the flavour, its failing unit tests and Gradle's error - with links to the
       # run and its test and coverage reports. Also posts when the build never started (e.g.
       # Gradle couldn't be downloaded), with the error from reading the flavours.
+      # The Wear OS companion, when the app has one (wear_module): its debug build and unit tests,
+      # with the results kept for the PR comment like a flavour's (status, version, failing tests,
+      # Gradle's error). Runs after the phone's build, tests and Firebase upload, and always ends
+      # green so it changes nothing about them or the comment; "Fail if the Wear OS build failed"
+      # at the end fails the check instead. The module doesn't apply com.aaatech.build-tools, so
+      # it's built by its own task path rather than from printAppInfo.
+      - name: Build and test the Wear OS module
+        id: wear
+        if: always() && inputs.wear_module != '' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
+        shell: bash
+        env:
+          WEAR: ${{ inputs.wear_module }}
+        run: |
+          if ! { [ -f "$WEAR/build.gradle.kts" ] || [ -f "$WEAR/build.gradle" ]; } \
+             || ! grep -qE "[\"':]${WEAR}[\"']" settings.gradle.kts settings.gradle 2>/dev/null; then
+            echo "No Wear OS module \`$WEAR\` - skipping."
+            exit 0
+          fi
+          OUT="$RUNNER_TEMP/wear-results"
+          mkdir -p "$OUT"
+          echo "WEAR_RESULTS=$OUT" >> "$GITHUB_ENV"
+          echo "WEAR_MODULE=$WEAR" >> "$GITHUB_ENV"
+
+          if ./gradlew ":$WEAR:assembleDebug" ":$WEAR:testDebugUnitTest" 2>&1 | tee "$OUT/gradle.log"; then
+            echo success > "$OUT/status"
+          else
+            echo failure > "$OUT/status"
+            # Failing unit tests from the module's JUnit XML, at most 10.
+            python3 - "$WEAR" > "$OUT/failed-tests" <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+          out = []
+          for f in sorted(glob.glob(f"{sys.argv[1]}/build/test-results/**/*.xml", recursive=True)):
+              try:
+                  root = ET.parse(f).getroot()
+              except ET.ParseError:
+                  continue
+              for case in root.iter("testcase"):
+                  bad = case.find("failure")
+                  if bad is None:
+                      bad = case.find("error")
+                  if bad is not None:
+                      cls = case.get("classname", "").rsplit(".", 1)[-1]
+                      out.append(f"- `{cls} > {case.get('name')}`")
+          print("\n".join(out[:10]))
+          PY
+            sed -n '/^\* What went wrong:/,/^\* Try:/p' "$OUT/gradle.log" | grep -v '^\* Try:' | head -15 > "$OUT/error"
+          fi
+          echo "status=$(cat "$OUT/status")" >> "$GITHUB_OUTPUT"
+
+          # The watch app's package and the version AGP embedded (output-metadata.json, as for the phone).
+          META=$(find "$WEAR/build/outputs/apk/debug" -name "output-metadata.json" 2>/dev/null | head -1)
+          if [ -n "$META" ]; then
+            jq -r '.applicationId // empty' "$META" > "$OUT/package"
+            jq -r '.elements[0].versionName' "$META" > "$OUT/version_name"
+            jq -r '.elements[0].versionCode' "$META" > "$OUT/version_code"
+          fi
+          echo "⌚ Wear OS module \`$WEAR\`: $(cat "$OUT/status")" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Post links to PR
         if: always() && steps.pr_context.outputs.is_pr == 'true'
         shell: bash
@@ -736,6 +802,36 @@ jobs:
               echo
             done
 
+            # The Wear OS module (wear_module), in the flavours' format.
+            if [ -n "$WEAR_RESULTS" ] && [ -f "$WEAR_RESULTS/status" ]; then
+              WEAR_STATUS=$(cat "$WEAR_RESULTS/status")
+              WEAR_NAME=$(cat "$WEAR_RESULTS/package" 2>/dev/null)
+              ICON="⌚"
+              [ "$WEAR_STATUS" != "success" ] && ICON="❌ ⌚"
+              echo "### $ICON Wear OS · ${WEAR_NAME:-$WEAR_MODULE}"
+              if [ -s "$WEAR_RESULTS/version_name" ]; then
+                echo "- **Version:** $(cat "$WEAR_RESULTS/version_name"), Version Code: $(cat "$WEAR_RESULTS/version_code")"
+              fi
+              if [ "$WEAR_STATUS" = "success" ]; then
+                echo "- **Build and unit tests:** ✅ passed"
+              else
+                echo "- **Build and unit tests:** ❌ failed"
+                if [ -s "$WEAR_RESULTS/failed-tests" ] && grep -q . "$WEAR_RESULTS/failed-tests"; then
+                  echo
+                  echo "**Failing unit tests:**"
+                  cat "$WEAR_RESULTS/failed-tests"
+                fi
+                if [ -s "$WEAR_RESULTS/error" ]; then
+                  echo
+                  echo "**Gradle:**"
+                  echo '```'
+                  cat "$WEAR_RESULTS/error"
+                  echo '```'
+                fi
+              fi
+              echo
+            fi
+
             echo "📋 **Build Information:**"
             echo "- **Branch:** $BRANCH"
             echo "- **Commit:** \`$COMMIT_SHA_SHORT\` - $COMMIT_MESSAGE_SUBJECT"
@@ -757,6 +853,15 @@ jobs:
           else
             gh pr comment "$PR_NUMBER" --repo "${{ github.repository }}" --body-file "$BODY"
           fi
+
+      # Fails the check when the Wear OS module's build or unit tests failed (the step above the
+      # PR comment records it without failing, so the comment still posts). Before auto-merge,
+      # so a broken watch app holds the merge back like a broken phone app.
+      - name: Fail if the Wear OS build failed
+        if: always() && steps.wear.outputs.status == 'failure'
+        run: |
+          echo "::error::The Wear OS module's debug build or unit tests failed - see the PR comment or the step above."
+          exit 1
 
       # Queues the merge - it does not bypass develop's branch protection. GitHub
       # only actually merges once every required check has passed AND every
