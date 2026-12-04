@@ -157,16 +157,20 @@ jobs:
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "is_pr=true" >> "$GITHUB_OUTPUT"
-            echo "head_sha=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
-            echo "base_sha=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
-            echo "head_ref=$PR_HEAD_REF" >> "$GITHUB_OUTPUT"
+            {
+              echo "is_pr=true"
+              echo "head_sha=${{ github.event.pull_request.head.sha }}"
+              echo "base_sha=${{ github.event.pull_request.base.sha }}"
+              echo "head_ref=$PR_HEAD_REF"
+            } >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event_name }}" = "issue_comment" ]; then
             PR_JSON=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.issue.number }}")
-            echo "is_pr=true" >> "$GITHUB_OUTPUT"
-            echo "head_sha=$(echo "$PR_JSON" | jq -r '.head.sha')" >> "$GITHUB_OUTPUT"
-            echo "base_sha=$(echo "$PR_JSON" | jq -r '.base.sha')" >> "$GITHUB_OUTPUT"
-            echo "head_ref=$(echo "$PR_JSON" | jq -r '.head.ref')" >> "$GITHUB_OUTPUT"
+            {
+              echo "is_pr=true"
+              echo "head_sha=$(echo "$PR_JSON" | jq -r '.head.sha')"
+              echo "base_sha=$(echo "$PR_JSON" | jq -r '.base.sha')"
+              echo "head_ref=$(echo "$PR_JSON" | jq -r '.head.ref')"
+            } >> "$GITHUB_OUTPUT"
           else
             echo "is_pr=false" >> "$GITHUB_OUTPUT"
           fi
@@ -533,9 +537,11 @@ jobs:
           if [ -z "$COMMIT_MESSAGE_SUBJECT" ]; then
             COMMIT_MESSAGE_SUBJECT="(commit message unavailable)"
           fi
-          echo "COMMIT_SHA=$COMMIT_SHA" >> "$GITHUB_ENV"
-          echo "COMMIT_SHA_SHORT=$COMMIT_SHA_SHORT" >> "$GITHUB_ENV"
-          echo "COMMIT_MESSAGE_SUBJECT=$COMMIT_MESSAGE_SUBJECT" >> "$GITHUB_ENV"
+          {
+            echo "COMMIT_SHA=$COMMIT_SHA"
+            echo "COMMIT_SHA_SHORT=$COMMIT_SHA_SHORT"
+            echo "COMMIT_MESSAGE_SUBJECT=$COMMIT_MESSAGE_SUBJECT"
+          } >> "$GITHUB_ENV"
 
       # Recent Changes: for a PR, only the commits this PR actually introduces
       # (base..head) - not the target branch's whole history. For a direct push
@@ -553,9 +559,11 @@ jobs:
             COMMIT_MESSAGES="• Latest development build"
           fi
 
-          echo "COMMIT_MESSAGES<<EOF" >> "$GITHUB_ENV"
-          echo "$COMMIT_MESSAGES" >> "$GITHUB_ENV"
-          echo "EOF" >> "$GITHUB_ENV"
+          {
+            echo "COMMIT_MESSAGES<<EOF"
+            echo "$COMMIT_MESSAGES"
+            echo "EOF"
+          } >> "$GITHUB_ENV"
 
       # Get current timestamp for release notes (IST, not the runner's default UTC)
       - name: Get current timestamp
