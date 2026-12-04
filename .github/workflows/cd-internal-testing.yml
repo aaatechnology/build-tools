@@ -216,12 +216,14 @@ jobs:
               | tr -d '[:space:]')
           fi
 
-          echo "PR_NUMBER=$PR_NUMBER" >> "$GITHUB_ENV"
-          echo "RELEASE_NOTES<<EOF" >> "$GITHUB_ENV"
-          echo "$NOTES" >> "$GITHUB_ENV"
-          echo "EOF" >> "$GITHUB_ENV"
-          echo "VERSION_BUMP=$VERSION_BUMP" >> "$GITHUB_ENV"
-          echo "NOTES_FROM_PR=$NOTES_FROM_PR" >> "$GITHUB_ENV"
+          {
+            echo "PR_NUMBER=$PR_NUMBER"
+            echo "RELEASE_NOTES<<EOF"
+            echo "$NOTES"
+            echo "EOF"
+            echo "VERSION_BUMP=$VERSION_BUMP"
+            echo "NOTES_FROM_PR=$NOTES_FROM_PR"
+          } >> "$GITHUB_ENV"
           echo "Version bump requested: ${VERSION_BUMP:-patch (default)}"
 
       # Computed BEFORE building (not read back from the build afterward): the build
@@ -264,10 +266,12 @@ jobs:
             RELEASE_VERSION_NAME="${MAJOR}.${MINOR}.${PATCH}"
           fi
 
-          echo "RELEASE_VERSION_NAME=$RELEASE_VERSION_NAME" >> "$GITHUB_ENV"
-          echo "RELEASE_TAG=${RELEASE_VERSION_NAME}" >> "$GITHUB_ENV"
-          echo "RERELEASE=$RERELEASE" >> "$GITHUB_ENV"
-          echo "VERSION_CODE=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          {
+            echo "RELEASE_VERSION_NAME=$RELEASE_VERSION_NAME"
+            echo "RELEASE_TAG=${RELEASE_VERSION_NAME}"
+            echo "RERELEASE=$RERELEASE"
+            echo "VERSION_CODE=$(git rev-list --count HEAD)"
+          } >> "$GITHUB_ENV"
 
       # "same" re-release: refuse if the version's GitHub release was already published
       # (it may be in production - ship a patch instead), then aggregate release notes:
@@ -293,9 +297,11 @@ jobs:
           fi
           COMBINED=$(printf '%s\n' "$COMBINED" | sed '/^[[:space:]]*$/d' | awk '!seen[$0]++')
 
-          echo "RELEASE_NOTES<<EOF" >> "$GITHUB_ENV"
-          echo "$COMBINED" >> "$GITHUB_ENV"
-          echo "EOF" >> "$GITHUB_ENV"
+          {
+            echo "RELEASE_NOTES<<EOF"
+            echo "$COMBINED"
+            echo "EOF"
+          } >> "$GITHUB_ENV"
           echo "Re-releasing $RELEASE_TAG with aggregated notes:"
           echo "$COMBINED"
 
