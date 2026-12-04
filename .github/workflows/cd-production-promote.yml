@@ -109,6 +109,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # The release notes step reads the release PR and the PRs merged since the last tag.
+      pull-requests: read
     outputs:
       summary: ${{ steps.promote.outputs.summary }}
     # ./gradlew (printAppInfo) applies com.aaatech.build-tools from GitHub Packages, which
@@ -342,18 +344,33 @@ jobs:
           # The release's own notes, without a link line from an earlier run.
           gh release view "$RELEASE_TAG" --repo "$REPO" --json body --jq .body \
             | grep -v "^$LINK_PREFIX" > "$RUNNER_TEMP/notes.md" || true
-          RELEASE_PR=$(gh api "repos/$REPO/commits/$TAG_SHA/pulls" --jq '[.[] | select(.base.ref == "main")][0].number // empty' || true)
+          # The release PR: the API, else the tag's merge commit ("Merge pull request #N from ...").
+          # A failed call prints its error as JSON, so only a number is kept.
+          RELEASE_PR=$(gh api "repos/$REPO/commits/$TAG_SHA/pulls" --jq '[.[] | select(.base.ref == "main")][0].number // empty' 2>/dev/null || true)
+          [[ "$RELEASE_PR" =~ ^[0-9]+$ ]] || RELEASE_PR=$(git log -1 --format=%s "$TAG_SHA" | sed -n 's/^Merge pull request #\([0-9]*\) .*/\1/p')
 
           # PRs merged since the previous tag, except release PRs (into main) and back-merges.
           : > "$RUNNER_TEMP/prs.md"
           RANGE="$RELEASE_TAG"
           [ -n "$PREV_TAG" ] && RANGE="$PREV_TAG..$RELEASE_TAG"
-          for N in $(git log --merges --format=%s "$RANGE" | sed -n 's/^Merge pull request #\([0-9]*\) .*/\1/p' | sort -rn | uniq); do
-            PR=$(gh pr view "$N" --repo "$REPO" --json title,baseRefName --jq '[.baseRefName, .title] | @tsv' || true)
-            BASE=${PR%%$'\t'*}
-            TITLE=${PR#*$'\t'}
-            [ -n "$PR" ] && [ "$BASE" != "main" ] && echo "- #$N $TITLE" >> "$RUNNER_TEMP/prs.md"
-          done
+          LOOKUP_FAILED=false
+          while IFS=$'\t' read -r SHA SUBJECT; do
+            N=$(printf '%s' "$SUBJECT" | sed -n 's/^Merge pull request #\([0-9]*\) .*/\1/p')
+            [ -n "$N" ] || continue
+            if PR=$(gh pr view "$N" --repo "$REPO" --json title,baseRefName --jq '[.baseRefName, .title] | @tsv' 2>/dev/null) && [ -n "$PR" ]; then
+              BASE=${PR%%$'\t'*}
+              TITLE=${PR#*$'\t'}
+            else
+              # No API access: GitHub's merge commit holds the PR title in its body; a merge from
+              # develop is the release PR into main.
+              LOOKUP_FAILED=true
+              TITLE=$(git log -1 --format=%b "$SHA" | sed -n '/./{p;q;}')
+              BASE=develop
+              case "$SUBJECT" in *" from "*/develop) BASE=main ;; esac
+            fi
+            [ "$BASE" != "main" ] && [ -n "$TITLE" ] && echo "- #$N $TITLE" >> "$RUNNER_TEMP/prs.md"
+          done < <(git log --merges --format=$'%H\t%s' "$RANGE")
+          [ "$LOOKUP_FAILED" = true ] && echo "::warning::Couldn't read some PRs from the API; their titles come from the merge commits."
 
           # Edit the doc on the branch in a separate worktree.
           WORKTREE="$RUNNER_TEMP/release-notes"
@@ -376,6 +393,8 @@ jobs:
           notes, prs = read("notes.md"), read("prs.md")
           # Play-style "•" lines would run together as one markdown paragraph: make them list items.
           notes = re.sub(r"^\s*[•·]\s*", "- ", notes, flags=re.M)
+          # A plain line straight after a list item would run on as part of it: separate them.
+          notes = re.sub(r"^(- .*)\n(?=[^-\s])", "\\1\n\n", notes, flags=re.M)
 
           name = env.get("APP_NAME", "").strip()
           title = f"# {name} release notes" if name else "# Release notes"
