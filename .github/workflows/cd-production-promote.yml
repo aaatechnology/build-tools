@@ -368,7 +368,8 @@ jobs:
               BASE=develop
               case "$SUBJECT" in *" from "*/develop) BASE=main ;; esac
             fi
-            [ "$BASE" != "main" ] && [ -n "$TITLE" ] && echo "- #$N $TITLE" >> "$RUNNER_TEMP/prs.md"
+            # A link: GitHub doesn't turn "#N" into one inside repository files.
+            [ "$BASE" != "main" ] && [ -n "$TITLE" ] && echo "- [#$N](https://github.com/$REPO/pull/$N) $TITLE" >> "$RUNNER_TEMP/prs.md"
           done < <(git log --merges --format=$'%H\t%s' "$RANGE")
           [ "$LOOKUP_FAILED" = true ] && echo "::warning::Couldn't read some PRs from the API; their titles come from the merge commits."
 
