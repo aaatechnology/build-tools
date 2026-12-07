@@ -21,7 +21,8 @@ REQUIRED = ("Summary", "Changes", "Impact on app repos", "Version Bump", "Test p
 
 
 def sections(body):
-    """Each `## Heading`'s text, without HTML comments."""
+    """Each `## Heading`'s text, without HTML comments. A `---` line ends the section it's in,
+    so a footer after a divider at the bottom isn't part of the last section."""
     body = re.sub(r"<!--.*?-->", "", body.replace("\r", ""), flags=re.S)
     found = {}
     current = None
@@ -30,6 +31,8 @@ def sections(body):
         if heading:
             current = heading.group(1)
             found[current] = []
+        elif re.match(r"^---\s*$", line):
+            current = None
         elif current is not None:
             found[current].append(line)
     return {name: "\n".join(lines).strip() for name, lines in found.items()}
