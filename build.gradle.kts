@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "com.aaatech.buildtools"
-version = "0.18.2"
+version = "0.18.3"
 
 repositories {
     google()
