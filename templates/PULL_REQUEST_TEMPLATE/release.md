@@ -36,7 +36,9 @@ section) is extracted automatically and used as-is for:
   - the GitHub draft release created after this PR merges
   - the Play Store "what's new" text (Internal Testing track)
 Keep it user-facing, not internal/engineering detail, and concise - Play Store caps
-"what's new" at 500 characters per locale, longer text gets truncated.
+"what's new" at 500 characters per locale, longer text gets truncated. Write it as
+bullet points. The section ends at the next "## " heading or a "---" line: put any
+footer (e.g. "Generated with ...") after a "---" at the bottom.
 Remove this comment and the placeholder line below before submitting.
 -->
 

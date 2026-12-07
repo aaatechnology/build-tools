@@ -182,7 +182,9 @@ jobs:
           ./gradlew "${TASKS[@]}"
 
       # Looks up the PR associated with this commit (main only ever moves via merged
-      # PRs) and pulls its "## Release Notes" and "## Version Bump" sections. Falls
+      # PRs) and pulls its "## Release Notes" and "## Version Bump" sections. Release
+      # Notes ends at the next "## " heading or a "---" line, so a footer after a
+      # divider at the bottom of the PR body stays out of the notes. Falls
       # back to the commit subject / patch for release notes / bump type if no PR is
       # found (workflow_dispatch, or a direct push) or a section was left empty.
       - name: Extract release notes and version bump from the merged PR
@@ -197,7 +199,7 @@ jobs:
           NOTES_FROM_PR=false
           if [ -n "$PR_BODY" ]; then
             NOTES=$(printf '%s\n' "$PR_BODY" \
-              | awk '/^## Release Notes/{flag=1; next} /^## /{flag=0} flag' \
+              | awk '/^## Release Notes/{flag=1; next} /^## /{flag=0} /^---[[:space:]]*$/{flag=0} flag' \
               | sed '/<!--/,/-->/d' \
               | sed '/./,$!d')
           fi
